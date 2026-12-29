@@ -1,52 +1,73 @@
-# the picture the source is poured into: broken ring, man in a boat with a lantern, water
-from PIL import Image, ImageDraw, ImageFilter
+# the ring from the page, in letters: shadow = full lines, light plates and rims = paper. A man in a boat under it, for size
+from PIL import Image
 import numpy as np, json, math, sys
-p='../'; W=int(sys.argv[1]) if len(sys.argv)>1 else 240; ringH=int(W*.40); bw=int(W*.80)
-K=8                                     # 8 x 16 pixels to a letter
-def alpha(f): return Image.open(p+f).convert('RGBA').split()[-1]
-ring=alpha('ring.webp'); ring=ring.crop(ring.getbbox()); rw=int(ringH*2*ring.size[0]/ring.size[1])
-boat=alpha('boat.png'); boat=boat.crop(boat.getbbox()); bh=int(bw/2*boat.size[1]/boat.size[0])
-line=ringH+int(bh*.16)                  # waterline row
-H=line+400
-im=Image.new('L',(W*K,H*2*K),0)
-rx=int(W*.04)
-im.paste(ring.resize((rw*K,ringH*2*K)),(rx*K,0))
-im.paste(0,(0,(line-1)*2*K,W*K,H*2*K))
-B=boat.resize((bw*K,bh*2*K)); bx=int(W*.13); by=line-int(bh*.86)
-halo=Image.new('L',im.size,0); halo.paste(B,(bx*K,by*2*K)); halo=halo.point(lambda v:255 if v>100 else 0)
-wide=halo.resize((W*2,H*2)).filter(ImageFilter.MaxFilter(7)).resize(im.size)
-im.paste(0,(0,0),wide); 
-g=np.asarray(im.resize((W,H),Image.BOX)).astype(float)/255; b=np.asarray(halo.resize((W,H),Image.BOX)).astype(float)/255
-wd=np.asarray(wide.resize((W,H),Image.BOX))>127
-rows=[]
-import random; random.seed(4)
-for y in range(H):
-    on=(g[y]>.5)|(b[y]>.45)
-    if y>=line:
-        n=y-line; k=n/60
-        for x in range(W):
-            if n%2 or n<1: break
-            if wd[y][x]: continue
-            per=44+n*.9                                   # swell: long lens-shaped strokes, longer as they come nearer
-            s=math.sin((x+n*7.3)/per*2*math.pi+2.1*math.sin(n*.55))+.45*math.sin(x/9.+n*1.9)
-            lim=-.62+.006*n
-            # the boat's shadow and the lantern's light on the water
-            cx=bx+bw*.48; 
-            if n<18 and abs(x-cx)<bw*.43*(1-n/30): lim=.75
-            lx=bx+bw*.86+2.5*math.sin(n*1.7)
-            if abs(x-lx)<3+n*.12 and n<40: lim=-9 if n%4==0 else 9
-            on[x]=s>lim
-    seg=[];x=0
-    while x<W:
-        if on[x]:
-            a=x
-            while x<W and on[x]: x+=1
-            seg.append([a,x])
+p='../'; H=int(sys.argv[1]) if len(sys.argv)>1 else 200
+im=Image.open(p+'ring.webp').convert('RGBA'); bb=im.split()[-1].point(lambda v:255 if v>60 else 0).getbbox(); im=im.crop(bb)
+RW=int(H*2*im.size[0]/im.size[1]); r=np.asarray(im.resize((RW*4,H*8),Image.LANCZOS)).astype(float)
+cell=lambda c:c.reshape(H,8,RW,4).mean((1,3))
+a=cell((r[...,3]>110).astype(float)); lit=cell(r[...,0]*(r[...,3]>110))/np.maximum(a,.05); pl=cell(r[...,1]*(r[...,3]>110))/np.maximum(a,.05)
+on=a>.42
+rim=on&(lit>118)
+# plates: big enough and bright enough ones stay paper; fewer of them where the ring lies in shadow
+blk=np.zeros_like(pl)
+for y in range(0,H,2):                 # plates are at least two lines high and four letters wide, so they read as plates
+    for x in range(0,RW,4): blk[y:y+2,x:x+4]=(pl*on)[y:y+2,x:x+4].sum()/max(1,on[y:y+2,x:x+4].sum())
+hole=on&~rim&((blk>92)&(lit>14)|(blk>99))
+# the rims: a clean white line, and a dark hairline where the band ends
+def runs(b):
+    o=[];x=0
+    while x<len(b):
+        if b[x]:
+            s=x
+            while x<len(b) and b[x]: x+=1
+            o.append([s,x])
         x+=1
-    # close hair gaps, drop crumbs
-    m=[]
+    return o
+for y in range(H):
+    for s,e in runs(hole[y]):
+        if e-s<3: hole[y,s:e]=False
+# outside of the band: full lines. Everything past the first bright rim is the inside wall: every other line, so it falls back
+hi=cell((r[...,0]>150)*(r[...,3]>110)); xr=np.full(H,RW)
+for y in range(H):
+    c=[s for s,e in runs(hi[y]>.30) if on[y,:s].sum()>6]
+    if c: xr[y]=c[0]
+t=xr.copy().astype(float)
+for y in range(H): t[y]=np.median(xr[max(0,y-3):y+4])
+X=np.arange(RW)[None,:]; T=t[:,None]; Y=np.arange(H)[:,None]
+band=(X>=T-1)&(X<T+3)                                     # one clean rim all the way round
+inner=X>=T+3
+M=on&~band&np.where(inner,(Y%2==0),~hole)
+pad=14; W=RW+pad*2; rows=[]
+for y in range(H):
+    seg=runs(M[y]); m=[]
     for s in seg:
         if m and s[0]-m[-1][1]<2: m[-1][1]=s[1]
         else: m.append(s)
-    rows.append([s for s in m if s[1]-s[0]>=3])
-json.dump({'W':W,'line':line,'rows':rows},open('mask.json','w')); print(W,line,rw,bh)
+    rows.append([[s+pad,e+pad] for s,e in m if e-s>=2])
+# boat
+bw=46; b=Image.open(p+'boat.png').convert('RGBA').split()[-1]; b=b.crop(b.getbbox()); bh=max(6,int(bw/2*b.size[1]/b.size[0])); g=np.asarray(b.resize((bw*4,bh*8))).astype(float).reshape(bh,8,bw,4).mean((1,3))>105
+bx=int(W*.60); rows+= [[]]*3
+wl=len(rows)+int(bh*.80)
+for y in range(bh): rows.append([[s+bx,e+bx] for s,e in runs(g[y]) if e-s>=2])
+base=len(rows)-bh
+def wave(y,n):
+    k=[];x=0
+    ph=17*n%23; L=int(20+n*4)
+    x=-ph
+    while x<W:
+        s,e=max(0,x),min(W,x+L)
+        if e-s>=6: k.append([s,e])
+        x+=L+5+n
+    return k
+for n in range(0,40):
+    y=wl+n*2
+    while len(rows)<=y: rows.append([])
+    w=[]
+    for s,e in wave(y,n):
+        # leave the boat free
+        if y<base+bh and e>bx-3 and s<bx+bw+3:
+            if s<bx-9: w.append([s,bx-3])
+            if e>bx+bw+9: w.append([bx+bw+3,e])
+        else: w.append([s,e])
+    rows[y]=sorted(rows[y]+w)
+json.dump({'W':W,'line':wl,'rows':rows},open('mask.json','w')); print('W',W,'H',H,'ring cells',int(M.sum()),'water from line',wl)
