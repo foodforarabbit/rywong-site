@@ -1,73 +1,47 @@
-# the ring from the page, in letters: shadow = full lines, light plates and rims = paper. A man in a boat under it, for size
-from PIL import Image
-import numpy as np, json, math, sys
-p='../'; H=int(sys.argv[1]) if len(sys.argv)>1 else 200
-im=Image.open(p+'ring.webp').convert('RGBA'); bb=im.split()[-1].point(lambda v:255 if v>60 else 0).getbbox(); im=im.crop(bb)
-RW=int(H*2*im.size[0]/im.size[1]); r=np.asarray(im.resize((RW*4,H*8),Image.LANCZOS)).astype(float)
-cell=lambda c:c.reshape(H,8,RW,4).mean((1,3))
-a=cell((r[...,3]>110).astype(float)); lit=cell(r[...,0]*(r[...,3]>110))/np.maximum(a,.05); pl=cell(r[...,1]*(r[...,3]>110))/np.maximum(a,.05)
-on=a>.42
-rim=on&(lit>118)
-# plates: big enough and bright enough ones stay paper; fewer of them where the ring lies in shadow
-blk=np.zeros_like(pl)
-for y in range(0,H,2):                 # plates are at least two lines high and four letters wide, so they read as plates
-    for x in range(0,RW,4): blk[y:y+2,x:x+4]=(pl*on)[y:y+2,x:x+4].sum()/max(1,on[y:y+2,x:x+4].sum())
-hole=on&~rim&((blk>92)&(lit>14)|(blk>99))
-# the rims: a clean white line, and a dark hairline where the band ends
-def runs(b):
-    o=[];x=0
-    while x<len(b):
-        if b[x]:
-            s=x
-            while x<len(b) and b[x]: x+=1
-            o.append([s,x])
-        x+=1
-    return o
+from ring3 import *
+H=int(sys.argv[1]); W=int(H*float(sys.argv[2]) if len(sys.argv)>2 else H*1.5)
+cam=dict(R=10,wid=5.0,th=.75,roll=0,yaw=-.86,pitch=-.20,sink=3.2,dist=17,xoff=2.55,look=.455,fov=.735,gap=(.92,.19))
+t,k,a,z,d,ro,SS=render(W,H,None,**cam); f=lambda c:cells(c.astype(float),SS); R,wid=10,cam['wid']
+NA,NZ=230,20; ga=np.floor((a+np.pi)/(2*np.pi)*NA); gz=np.floor((z/wid+.5)*NZ); p=lambda sa,sz,s:hsh(np.floor(ga/sa),np.floor(gz/sz),s)
+# many small plates, few large: small known things make a big thing big
+hole=(k<3)&((p(3,4,1)>.955)|(p(2,2,2)>.935)|(p(1,2,3)>.93)|((p(8,7,4)>.90)&(ga%2==0)&(gz%2==0)))
+fr=(a+np.pi)/(2*np.pi)*NA/23%1; seam=(k==1)&(fr<.050)
+on=f(k>0)>.5; outw=f(k==1)>=.5; rim=f(k==3); T=cells(np.where(k>0,t,0),SS)/np.maximum(f(k>0),.01)
+yy=np.arange(H)[:,None]; xx=np.arange(W)[None,:]
+graz=cells(np.abs(np.gradient(np.where(k==1,gz,0),axis=1)),SS); hl=(f(hole)>.5)&(yy>H*.36); sm=(f(seam)>.42)&(yy>H*.34)
+inner=on&~outw&(rim<.4); far=T>19
+M=on&(rim<.4)&(outw|(yy%2==0))&~sm&~(hl&outw)
+# the rim: paper, with a thin dark line on its far edge so the arch keeps its outline against the sky
+rimc=(rim>=.4)
 for y in range(H):
-    for s,e in runs(hole[y]):
-        if e-s<3: hole[y,s:e]=False
-# outside of the band: full lines. Everything past the first bright rim is the inside wall: every other line, so it falls back
-hi=cell((r[...,0]>150)*(r[...,3]>110)); xr=np.full(H,RW)
+    for s,e in runs(rimc[y]):
+        if e<W and not on[y,min(W-1,e)] and e-s>=3: M[y,max(s+1,e-4):e]=True
+hor=int(H*(.5+.5*math.tan(cam['look'])/cam['fov']))
+rows=[]
 for y in range(H):
-    c=[s for s,e in runs(hi[y]>.30) if on[y,:s].sum()>6]
-    if c: xr[y]=c[0]
-t=xr.copy().astype(float)
-for y in range(H): t[y]=np.median(xr[max(0,y-3):y+4])
-X=np.arange(RW)[None,:]; T=t[:,None]; Y=np.arange(H)[:,None]
-band=(X>=T-1)&(X<T+3)                                     # one clean rim all the way round
-inner=X>=T+3
-M=on&~band&np.where(inner,(Y%2==0),~hole)
-pad=14; W=RW+pad*2; rows=[]
-for y in range(H):
-    seg=runs(M[y]); m=[]
-    for s in seg:
+    m=[]
+    for s in runs(M[y]):
         if m and s[0]-m[-1][1]<2: m[-1][1]=s[1]
-        else: m.append(s)
-    rows.append([[s+pad,e+pad] for s,e in m if e-s>=2])
-# boat
-bw=46; b=Image.open(p+'boat.png').convert('RGBA').split()[-1]; b=b.crop(b.getbbox()); bh=max(6,int(bw/2*b.size[1]/b.size[0])); g=np.asarray(b.resize((bw*4,bh*8))).astype(float).reshape(bh,8,bw,4).mean((1,3))>105
-bx=int(W*.60); rows+= [[]]*3
-wl=len(rows)+int(bh*.80)
-for y in range(bh): rows.append([[s+bx,e+bx] for s,e in runs(g[y]) if e-s>=2])
-base=len(rows)-bh
-def wave(y,n):
-    k=[];x=0
-    ph=17*n%23; L=int(20+n*4)
-    x=-ph
-    while x<W:
-        s,e=max(0,x),min(W,x+L)
-        if e-s>=6: k.append([s,e])
-        x+=L+5+n
-    return k
-for n in range(0,40):
-    y=wl+n*2
-    while len(rows)<=y: rows.append([])
-    w=[]
-    for s,e in wave(y,n):
-        # leave the boat free
-        if y<base+bh and e>bx-3 and s<bx+bw+3:
-            if s<bx-9: w.append([s,bx-3])
-            if e>bx+bw+9: w.append([bx+bw+3,e])
-        else: w.append([s,e])
-    rows[y]=sorted(rows[y]+w)
-json.dump({'W':W,'line':wl,'rows':rows},open('mask.json','w')); print('W',W,'H',H,'ring cells',int(M.sum()),'water from line',wl)
+        else: m.append(list(s))
+    rows.append([q for q in m if q[1]-q[0]>=2])
+# where the legs meet the water: calm rings; the boat between the legs, a speck
+im=Image.open('../boat.png').convert('RGBA').split()[-1]; im=im.crop(im.getbbox()); bw=int(W*.115); bh=max(5,int(bw/2*im.size[1]/im.size[0])); g=np.asarray(im.resize((bw*4,bh*8))).astype(float).reshape(bh,8,bw,4).mean((1,3))>100
+bx=int(W*.44); wl=hor+max(4,int(H*.045)); by=wl-int(bh*.80); boat=np.zeros((H+80,W),bool); boat[by:by+bh,bx:bx+bw]=g
+while len(rows)<H+80: rows.append([])
+ON=np.zeros((H+80,W),bool); ON[:H]=on
+hal=np.zeros_like(boat); ys,xs=np.where(boat)
+for y,x in zip(ys,xs): hal[max(0,y-1):y+1,max(0,x-3):x+4]=True
+for y in range(hor,H+80):
+    n0=y-hor
+    if n0%2 and n0>0: pass
+    w=np.zeros(W,bool)
+    if n0==0: w[:]=True
+    elif n0%2==0:
+        kk=n0/40; L=14+70*kk; v=np.sin(np.arange(W)/L*6.28+2.4*math.sin(y*1.7)+y*.9)+.3*np.sin(np.arange(W)/4.3+y*2.7); w=v>-.30+.30*kk
+    o=ON[y]; keep=w&~hal[y]
+    for s,e in runs(o): keep[max(0,s-2):e+2]=False
+    seg=[list(q) for q in runs(keep) if q[1]-q[0]>=7]+[q for q in runs(boat[y]) if q[1]-q[0]>=2]
+    rows[y]=sorted(rows[y]+seg)
+if len(rows)>H: pass
+top=next(i for i,r in enumerate(rows) if r); rows=rows[max(0,top-1):]
+json.dump({'W':W,'line':hor,'rows':rows},open('mask.json','w')); print('W',W,'H',H,'cells',int(M.sum()),'horizon',hor,'total',sum(e-s for r in rows for s,e in r))
